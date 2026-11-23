@@ -1,0 +1,22 @@
+{
+  "title": "ClickHouse Certified Developer Roadmap and Reference Lectures",
+  "source_page_url": "https://chatgpt.com/space/page_8c8f5c0cf3a0819189601b042a8d0b62",
+  "source_page_updated_at": "2026-11-23T10:40:13.910287Z",
+  "exported_at": "2026-11-23T10:57:01.307065+00:00",
+  "format": "Markdown",
+  "course_file": "COURSE.md",
+  "sha256": "71fd568102ea1b7a2ddd1e305f3510216bdea825402ca8835acdbd6ef07f1f3d",
+  "chapters": 24,
+  "source_markdown_blocks": 843,
+  "source_baselines": [
+    {
+      "version": "25.8.1.5101 LTS",
+      "commit": "4f2b50b8c9293522f2e9b593de8f709290fa8312"
+    },
+    {
+      "version": "26.10.10.3",
+      "commit": "875446283b0f988d5e86a93e7927cd1cd6071733"
+    }
+  ],
+  "synchronization": "Manual snapshot; no automatic Page synchronization"
+}
