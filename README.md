@@ -2,9 +2,9 @@
 
 A self-contained learning roadmap and reference course for the ClickHouse Certified Developer exam, with detailed storage and execution internals. Designed for a developer with about two years of ClickHouse experience.
 
-**Start with [the complete course](COURSE.md).** It contains the eight-week roadmap, all 24 chapters, SQL fixtures, worked exercises and answers, storage-file walkthroughs, two mock exams, source references, and the validation record. External links are optional provenance; the explanations are included in the course.
+**Start with [the complete course](COURSE.md).** It contains the eight-week roadmap, all 25 chapters, SQL fixtures, worked exercises and answers, storage-file walkthroughs, two mock exams, source references, and the validation record. External links are optional provenance; the explanations are included in the course.
 
-The course was last reviewed on **23 November 2026**. Its historical source baseline is ClickHouse 25.8.1.5101 LTS; the modern source and runtime checks use **26.10.10.3**, commit `875446283b0f988d5e86a93e7927cd1cd6071733`.
+The exam scope and original course were reviewed on **23 November 2026**. The MergeTree engine comparison was added on **9 December 2026**. Its historical source baseline is ClickHouse 25.8.1.5101 LTS; the modern source and runtime checks use **26.10.10.3**, commit `875446283b0f988d5e86a93e7927cd1cd6071733`.
 
 ## Start here
 
@@ -40,6 +40,8 @@ The course was last reviewed on **23 November 2026**. Its historical source base
 - [Chapter 22 Extending ClickHouse and reading its tests](COURSE.md#chapter-22-extending-clickhouse-and-reading-its-tests)
 - [Chapter 23 Newer features and advanced internal paths](COURSE.md#chapter-23-newer-features-and-advanced-internal-paths)
 - [Chapter 24 Capstone and two timed practice exams](COURSE.md#chapter-24-capstone-and-two-timed-practice-exams)
+
+- [Chapter 25 Choosing a MergeTree engine](COURSE.md#chapter-25-choosing-a-mergetree-engine)
 
 ## Additional material
 

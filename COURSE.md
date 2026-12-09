@@ -35,7 +35,7 @@ The additional chapters develop implementation knowledge beyond the explicitly l
 | 1 | Chapters 1–5: diagnostic, column model, types, parts, keys | Two schema designs; explain index pruning |
 | 2 | Chapters 6–9: ingestion, analysis, aggregation, dictionaries and joins | Import three file formats and solve ten SQL tasks |
 | 3 | Chapters 10–12: materialized views, states, projections, skipping indexes | Correct rollup plus measured query optimization |
-| 4 | Chapters 13–15: replacing, collapsing, deletion and TTL | Correct results before background merges finish |
+| 4 | Chapter 25: choose a MergeTree engine. Chapters 13–15: replacing, collapsing, deletion and TTL | Compare engine results before background merges finish |
 | 5 | Chapters 16–17: execution pipeline and diagnosis; first mock in Chapter 24 | Explain a query from SQL to processors; error log |
 | 6 | Repeat weak exam chapters; second mock in Chapter 24 | Two timed solutions with independent checks |
 | 7 | Chapters 18–20: distribution, replication, Keeper, Cloud and storage | Trace a distributed read and acknowledged write |
@@ -2781,6 +2781,203 @@ For full small-fixture equality, compare the ordered rows or GROUP BY all seven 
 
 For each mock, maintain an error log with task, wrong assumption, corrected SQL, observed result and the invariant that would have caught the error. Reattempt weak tasks with changed data so success demonstrates understanding rather than memorization.
 
+# Chapter 25 Choosing a MergeTree engine
+
+**Study in Week 4, alongside Chapters 11, 13 and 14.** By the end, you should be able to turn a workload into a sorting key, a merge rule and a query that returns the intended result even when several parts are still active.
+
+## Start with what one row means
+
+| Engine | What equal sorting keys mean | Pick it for |
+|---|---|---|
+| MergeTree | Keep every row during an ordinary merge | Raw events and audit history |
+| ReplacingMergeTree | Keep one row, using the largest version when configured | Latest complete snapshot per entity |
+| CoalescingMergeTree | Keep the most recent non-NULL value per participating column | Sparse updates where NULL means no new value |
+| SummingMergeTree | Add designated numeric measures | Additive counters with a defined grain |
+| AggregatingMergeTree | Combine intermediate aggregate states | Averages, distinct counts and other rollups that need more than one scalar |
+| CollapsingMergeTree | Apply the ordered state and cancellation rule using a sign column | Changes from a producer that can retract old states in order |
+| VersionedCollapsingMergeTree | Pair opposite signs for the same key and version | Retractions whose state and cancellation can arrive out of order |
+| GraphiteMergeTree | Apply configured metric rollup and precision rules during merges | Graphite retention and downsampling |
+
+Choose replication separately. Replicated variants coordinate copies of parts through Keeper. ClickHouse Cloud's shared variants use shared storage and coordinated metadata. These choices address where bytes live and how replicas discover parts, while the base engine determines how rows consolidate.
+
+## How this works inside a part merge
+
+An insert writes a sorted part. A background merge reads sorted streams from selected parts in the same partition, applies the variant's rule, and writes a successor part. For replacing, coalescing, summing and aggregating, the full `ORDER BY` tuple defines which rows can combine. The sparse `PRIMARY KEY` can be a shorter prefix and serves pruning. For example, `PRIMARY KEY tenant ORDER BY (tenant, order_id)` does not combine two different orders for one tenant.
+
+Think through these inputs: one part holds `(id=7, version=1, value=10)` and another holds `(7,2,25)`. Ordinary MergeTree writes both rows into the new part. ReplacingMergeTree with `ORDER BY id` writes the winning version. With `ORDER BY (id, version)`, the versions have different sorting keys and both survive. Partitioning by a changing field can also strand versions in separate partitions because background merges stay within a partition.
+
+`SELECT ... FINAL` applies supported merge rules to the query's input without rewriting parts. It can have query cost, and partition-related settings affect its scope. Use explicit aggregation where the answer naturally combines contributions across parts. Use `system.parts` to inspect physical state and `SHOW CREATE TABLE` to inspect the engine and keys.
+
+In the pinned implementation, `MergePartsStep` adds a transform selected by the table's merge mode. Ordinary mode adds `MergingSortedTransform` to interleave the sorted streams. Replacing mode adds `ReplacingSortedTransform` and passes the version and deletion columns from the engine definition. Graphite mode passes the rollup configuration and merge time to `GraphiteRollupSortedTransform`, which explains why the age used for downsampling is evaluated during the merge. [MergeTask implementation](https://github.com/ClickHouse/ClickHouse/blob/875446283b0f988d5e86a93e7927cd1cd6071733/src/Storages/MergeTree/MergeTask.cpp#L2981-L3041) · [MergeTree family reference](https://clickhouse.com/docs/engines/table-engines/mergetree-family)
+
+## Seven small runnable comparisons
+
+Run these blocks in order in a fresh, isolated ClickHouse 26.10.10.3 sandbox. The first block creates the lab database, and the others use fully qualified names. Each example inserts separate batches so the query can be correct whether or not background merging has occurred. Results below are in the same column order as each query.
+
+### MergeTree retains raw history
+
+Use an event identifier as the sorting key here to show that two rows with the same key still survive.
+
+```sql
+CREATE DATABASE ch_engine_lab;
+CREATE TABLE ch_engine_lab.raw (id UInt64, amount Int64)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO ch_engine_lab.raw VALUES (7, 10);
+INSERT INTO ch_engine_lab.raw VALUES (7, 25);
+SELECT id, amount FROM ch_engine_lab.raw ORDER BY id, amount;
+```
+
+Expected rows are `(7,10)` and `(7,25)`. If an application retries a logical event, it needs a separate idempotency strategy. The sorting key does not enforce uniqueness.
+
+### ReplacingMergeTree keeps a complete version
+
+```sql
+CREATE TABLE ch_engine_lab.snapshot (id UInt64, version UInt64, balance Int64)
+ENGINE = ReplacingMergeTree(version) ORDER BY id;
+INSERT INTO ch_engine_lab.snapshot VALUES (7, 2, 25);
+INSERT INTO ch_engine_lab.snapshot VALUES (7, 1, 10);
+SELECT id, version, balance FROM ch_engine_lab.snapshot FINAL;
+```
+
+Expected row is `(7,2,25)`. Version 1 arrives later and still loses. Supply increasing, unambiguous versions per entity. Chapter 13 covers tombstones and the effect of filtering them before choosing the current row.
+
+### CoalescingMergeTree combines sparse attributes
+
+```sql
+CREATE TABLE ch_engine_lab.device (
+    id UInt64,
+    battery Nullable(UInt8),
+    firmware Nullable(String)
+)
+ENGINE = CoalescingMergeTree ORDER BY id;
+INSERT INTO ch_engine_lab.device VALUES (7, 90, NULL);
+INSERT INTO ch_engine_lab.device VALUES (7, NULL, 'v2');
+INSERT INTO ch_engine_lab.device VALUES (7, 85, NULL);
+SELECT id, battery, firmware FROM ch_engine_lab.device FINAL;
+```
+
+Expected row is `(7,85,'v2')`. Each nullable attribute retains its newest supplied value according to the engine's part and row ordering. This DDL provides no business timestamp for resolving late arrivals. In this model NULL means “leave the previous value in place.” If the producer needs to explicitly clear a value, use a data model that represents clearing separately, such as a versioned full snapshot. [CoalescingMergeTree reference](https://clickhouse.com/docs/engines/table-engines/mergetree-family/coalescingmergetree)
+
+### SummingMergeTree folds additive deltas
+
+```sql
+CREATE TABLE ch_engine_lab.counter (id UInt64, hits Int64)
+ENGINE = SummingMergeTree(hits) ORDER BY id;
+INSERT INTO ch_engine_lab.counter VALUES (7, 3);
+INSERT INTO ch_engine_lab.counter VALUES (7, 5);
+SELECT id, sum(hits) FROM ch_engine_lab.counter GROUP BY id;
+```
+
+Expected row is `(7,8)`. The same total can be stored as two rows or one. Declare which measures to sum and keep grouping in the query because multiple parts can still contain contributions for the same key. Retries can double-count a delta.
+
+### AggregatingMergeTree keeps enough information to merge an average
+
+```sql
+CREATE TABLE ch_engine_lab.latency (
+    id UInt64,
+    mean_state AggregateFunction(avg, UInt64)
+)
+ENGINE = AggregatingMergeTree ORDER BY id;
+INSERT INTO ch_engine_lab.latency
+SELECT toUInt64(7), avgState(number * 20 + 10) FROM numbers(2);
+INSERT INTO ch_engine_lab.latency
+SELECT toUInt64(7), avgState(toUInt64(80));
+SELECT id, avgMerge(mean_state) FROM ch_engine_lab.latency GROUP BY id;
+```
+
+Expected row is `(7,40)`. The first batch has values 10 and 30, giving sum 40 and count 2. The second has sum 80 and count 1. Combining states gives 120 divided by 3. Averaging the batch averages would give 50. Chapter 11 also shows how a materialized view can write the states from inserted blocks.
+
+### CollapsingMergeTree retracts an old state
+
+```sql
+CREATE TABLE ch_engine_lab.signed_order (id UInt64, balance Int64, sign Int8)
+ENGINE = CollapsingMergeTree(sign) ORDER BY id;
+INSERT INTO ch_engine_lab.signed_order VALUES (7, 10, 1);
+INSERT INTO ch_engine_lab.signed_order VALUES (7, 10, -1), (7, 25, 1);
+SELECT id, sum(sign) AS active, sum(balance * sign) AS total
+FROM ch_engine_lab.signed_order GROUP BY id HAVING active > 0;
+```
+
+Expected row is `(7,1,25)`. The producer copies the old amount into the cancellation, so the arithmetic is `10 - 10 + 25`. This pattern assumes a valid, ordered history of states and cancellations. An incorrect cancellation payload can make signed sums wrong even if the physical rows eventually collapse.
+
+### VersionedCollapsingMergeTree allows reordered pairs
+
+```sql
+CREATE TABLE ch_engine_lab.versioned_order (
+    id UInt64, version UInt64, balance Int64, sign Int8
+)
+ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id;
+INSERT INTO ch_engine_lab.versioned_order VALUES (7, 1, 10, -1);
+INSERT INTO ch_engine_lab.versioned_order VALUES (7, 2, 25, 1);
+INSERT INTO ch_engine_lab.versioned_order VALUES (7, 1, 10, 1);
+SELECT id, version, balance, sign FROM ch_engine_lab.versioned_order FINAL;
+```
+
+Expected row is `(7,2,25,1)`. The opposite signs at version 1 pair even though the cancellation arrived first. Version 2 has no matching cancellation. Each old version still needs its own retraction, and an incomplete history can give intermediate results. [VersionedCollapsingMergeTree reference](https://clickhouse.com/docs/engines/table-engines/mergetree-family/versionedcollapsingmergetree)
+
+## GraphiteMergeTree and deployment examples
+
+**GraphiteMergeTree.** In a disposable ClickHouse server, install the following fragment in its server `config.d` and load it before creating the table. Both rules use UTC-aligned bucket widths in the example. Points at least one hour old are eligible for one-minute precision, and younger points use one-second precision.
+
+```xml
+<clickhouse>
+    <engine_lab_graphite>
+        <version_column_name>Version</version_column_name>
+        <default>
+            <function>max</function>
+            <retention><age>3600</age><precision>60</precision></retention>
+            <retention><age>0</age><precision>1</precision></retention>
+        </default>
+    </engine_lab_graphite>
+</clickhouse>
+```
+
+```sql
+CREATE TABLE ch_engine_lab.graphite (
+    Path String, Time DateTime('UTC'), Value Float64, Version UInt64
+)
+ENGINE = GraphiteMergeTree('engine_lab_graphite') ORDER BY (Path, Time);
+INSERT INTO ch_engine_lab.graphite VALUES ('app.queue', '2020-01-01 00:00:05', 2, 1);
+INSERT INTO ch_engine_lab.graphite VALUES ('app.queue', '2020-01-01 00:00:45', 8, 1);
+OPTIMIZE TABLE ch_engine_lab.graphite FINAL;
+SELECT Path, Time, Value FROM ch_engine_lab.graphite ORDER BY Path, Time;
+```
+
+After a merge applies the policy, expect one point for `app.queue` at `2020-01-01 00:00:00` with value 8. For duplicate samples of the same metric and exact timestamp, the version chooses the winning point before rollup. The rollup loses the original five-second and forty-five-second details. The forced merge is for this tiny lab. [GraphiteMergeTree reference](https://clickhouse.com/docs/engines/table-engines/mergetree-family/graphitemergetree)
+
+**Replicated variant.** Use two self-managed sandbox replicas in one shard with Keeper configured and the lab database present on both. Create the table on the first replica. Repeat the same DDL on the second using `'replica_b'` in place of `'replica_a'`. The Keeper path identifies the shared replication group, while the replica name identifies the server's membership within that group.
+
+```sql
+CREATE TABLE ch_engine_lab.rep_snapshot (id UInt64, version UInt64, balance Int64)
+ENGINE = ReplicatedReplacingMergeTree(
+    '/clickhouse/tables/engine_lab/rep_snapshot', 'replica_a', version
+) ORDER BY id;
+```
+
+On the first replica, insert both versions.
+
+```sql
+INSERT INTO ch_engine_lab.rep_snapshot VALUES (7, 1, 10);
+INSERT INTO ch_engine_lab.rep_snapshot VALUES (7, 2, 25);
+```
+
+On the second replica, wait for replication before checking the result. The expected row is `(7,2,25)`. Chapter 19 explains queue inspection and consistency.
+
+```sql
+SYSTEM SYNC REPLICA ch_engine_lab.rep_snapshot;
+SELECT id, version, balance FROM ch_engine_lab.rep_snapshot FINAL;
+```
+
+[Replicated MergeTree reference](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replication)
+
+**Shared variant.** In a ClickHouse Cloud service that supports SharedMergeTree, run the snapshot lab and inspect `SHOW CREATE TABLE ch_engine_lab.snapshot`. Expect the corresponding shared engine, SharedReplacingMergeTree, and the same version-2 result. Compute replicas use shared part storage and coordinate visibility through Keeper. Chapter 20 explains the shared storage read path. [SharedMergeTree reference](https://clickhouse.com/docs/cloud/reference/shared-merge-tree)
+
+## Exam-style design check
+
+An order stream sends complete snapshots with upstream version numbers, and a device stream sends sparse fields where NULL means absent. A dashboard needs hourly hit totals and true mean latency. Choose four engines and explain how the dashboard reads them before background merges finish.
+
+**Worked answer.** Use ReplacingMergeTree with order ID as the sorting key and the upstream version as the engine parameter. Read the current order with `FINAL`. For devices, use CoalescingMergeTree with device ID as the key and nullable attributes, then read with `FINAL`. Use SummingMergeTree for hit deltas and query with `GROUP BY hour` and `sum(hits)`. Use AggregatingMergeTree for latency states and query with `GROUP BY hour` and `avgMerge(mean_state)`. Preserve raw events separately when the original history must remain queryable.
+
 # Specialist internals explained in place
 
 These topics extend the certification core. The purpose is to understand the mechanism, failure boundary and design tradeoff, rather than memorize every connector setting.
@@ -2804,6 +3001,8 @@ Parquet is a columnar file format with its own metadata and row groups. It is no
 **Exercise answer:** when a lake snapshot stops referencing a file, an engine reading through snapshot metadata can exclude it while a raw wildcard file query may still read it. Identify whether you queried the logical table or a collection of files before comparing totals.
 
 ## More storage engines and MergeTree variants
+
+For a side-by-side comparison with complete examples, see [Chapter 25](#chapter-25-choosing-a-mergetree-engine).
 
 MergeTree supplies sorted-part storage and background merging. Replacing chooses surviving row versions; Summing combines designated additive columns; Aggregating merges aggregate states; Collapsing cancels signed histories. Each changes merge semantics while retaining much of the common storage framework.
 
@@ -2865,6 +3064,8 @@ Optional provenance: [ClickHouse Kafka ingestion and delivery semantics](https:/
 | Newer query behavior | LowCardinality grouping, grouped Top-K comparison, scan-time String filtering, integer-division settings | Listed results reproduced; no cross-version speedup claimed |
 
 The storage part's raw files were inspected read-only. The byte diagrams and decoded values in Chapter 4 come from that run, not an imagined directory. File names and byte sizes remain conditional on the shown version/schema/settings.
+
+**Chapter 25 validation, 9 December 2026.** The seven standalone engine comparisons returned the stated rows on ClickHouse 26.10.10.3 using clickhouse-local on Linux ARM64. A disposable server on the same version loaded the Graphite XML and returned one minute bucket with value 8 after the merge. The ReplicatedReplacingMergeTree and SharedReplacingMergeTree deployment examples were checked against official documentation. Their multi-replica and Cloud behavior was not exercised in this run.
 
 ## Checks that still require the corresponding deployment
 

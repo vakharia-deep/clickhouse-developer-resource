@@ -5,8 +5,8 @@
   "exported_at": "2026-11-23T10:57:01.307065+00:00",
   "format": "Markdown",
   "course_file": "COURSE.md",
-  "sha256": "71fd568102ea1b7a2ddd1e305f3510216bdea825402ca8835acdbd6ef07f1f3d",
-  "chapters": 24,
+  "sha256": "ae31fe95b16a4dca06c2d910608422883202c89e92b93766644011b558e3b7ab",
+  "chapters": 25,
   "source_markdown_blocks": 843,
   "source_baselines": [
     {
@@ -18,5 +18,7 @@
       "commit": "875446283b0f988d5e86a93e7927cd1cd6071733"
     }
   ],
-  "synchronization": "Manual snapshot; no automatic Page synchronization"
+  "synchronization": "Manual snapshot; no automatic Page synchronization",
+  "repository_revision_date": "2026-12-09",
+  "repository_revision_note": "Added Chapter 25 to the Git copy after the companion Page export."
 }

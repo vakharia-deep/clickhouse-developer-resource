@@ -6,7 +6,7 @@ The user's central requirement is that the course itself must teach the material
 
 ## Files and ownership of content
 
-- `COURSE.md`: the complete course, including the eight-week roadmap, 24 chapters, glossary, shared sandbox, worked SQL and answers, two mock exams, specialist internals, coverage checklist, source references, and validation record.
+- `COURSE.md`: the complete course, including the eight-week roadmap, 25 chapters, glossary, shared sandbox, worked SQL and answers, two mock exams, specialist internals, coverage checklist, source references, and validation record.
 - `README.md`: entry point, chapter navigation, baseline summary, and instructions for maintaining this copy. Keep its anchors aligned with course headings.
 - `EXPORT.json`: export provenance, source versions, chapter count, and SHA-256 checksum of the exact `COURSE.md` bytes.
 - `AGENTS.md`: instructions and durable context for future work in this repository.
